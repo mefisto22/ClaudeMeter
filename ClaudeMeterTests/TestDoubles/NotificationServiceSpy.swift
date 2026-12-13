@@ -1,16 +1,10 @@
-//
-//  NotificationServiceSpy.swift
-//  ClaudeMeterTests
-//
-//  Created by Edd on 2026-01-09.
-//
-
 import Foundation
 @testable import ClaudeMeter
 
 @MainActor
 final class NotificationServiceSpy: NotificationServiceProtocol {
     private(set) var lastEvaluatedUsageData: UsageData?
+    private(set) var evaluatedAccountIds: [UUID] = []
     var hasPermission: Bool = true
     private(set) var requestAuthorizationCallCount: Int = 0
     private(set) var sentThresholdPercentage: Double?
@@ -23,20 +17,22 @@ final class NotificationServiceSpy: NotificationServiceProtocol {
         return true
     }
 
-    func evaluateThresholds(usageData: UsageData, settings: AppSettings) async {
+    func evaluateThresholds(usageData: UsageData, settings: AppSettings, account: ClaudeAccount) async {
         lastEvaluatedUsageData = usageData
+        evaluatedAccountIds.append(account.id)
     }
 
     func sendThresholdNotification(
         percentage: Double,
         threshold: UsageThresholdType,
-        resetTime: Date
+        resetTime: Date,
+        accountName: String?
     ) async throws {
         sentThresholdPercentage = percentage
         sentThresholdType = threshold
     }
 
-    func sendResetNotification() async throws {}
+    func sendResetNotification(accountName: String?) async throws {}
 
     func checkNotificationPermissions() async -> Bool {
         hasPermission

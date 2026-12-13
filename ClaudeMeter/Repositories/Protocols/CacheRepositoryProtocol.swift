@@ -1,23 +1,22 @@
-//
-//  CacheRepositoryProtocol.swift
-//  ClaudeMeter
-//
-//  Created by Edd on 2025-11-14.
-//
-
 import Foundation
 
-/// Protocol for two-tier usage data caching
+/// Per-account usage cache.
 protocol CacheRepositoryProtocol: Actor {
-    /// Get cached usage data (respects 10-second TTL)
-    func get() async -> UsageData?
+    /// Get cached usage data for an account (respects TTL)
+    func get(accountId: UUID) async -> UsageData?
 
-    /// Cache usage data
-    func set(_ data: UsageData) async
+    /// Cache usage data for an account
+    func set(_ data: UsageData, accountId: UUID) async
 
-    /// Invalidate cache
-    func invalidate() async
+    /// Invalidate the memory cache of an account
+    func invalidate(accountId: UUID) async
 
-    /// Get last known data (ignores TTL) for offline display
-    func getLastKnown() async -> UsageData?
+    /// Get last known data for an account (ignores TTL) for offline display
+    func getLastKnown(accountId: UUID) async -> UsageData?
+
+    /// Remove every cached and exported file of an account
+    func remove(accountId: UUID) async
+
+    /// Update the public export: account index and which account backs `usage.json`
+    func configurePublicExport(accounts: [ClaudeAccount], primaryAccountId: UUID?) async
 }

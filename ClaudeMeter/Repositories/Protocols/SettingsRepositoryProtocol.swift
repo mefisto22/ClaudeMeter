@@ -20,4 +20,10 @@ protocol SettingsRepositoryProtocol: Actor {
 
     /// Save notification state
     func saveNotificationState(_ state: NotificationState) async throws
+
+    /// Load per-account notification states, keyed by account ID string
+    func loadNotificationStates() async -> [String: NotificationState]
+
+    /// Save per-account notification states (also clears the legacy single state)
+    func saveNotificationStates(_ states: [String: NotificationState]) async throws
 }

@@ -59,6 +59,15 @@ final class IconCache {
         )
     }
 
+    /// Lookup by a caller-built key (used for combined multi-account icons).
+    func get(key: String) -> NSImage? {
+        cache.object(forKey: key as NSString)
+    }
+
+    func set(_ image: NSImage, key: String) {
+        cache.setObject(image, forKey: key as NSString)
+    }
+
     private func cacheKey(
         percentage: Double,
         status: UsageStatus,

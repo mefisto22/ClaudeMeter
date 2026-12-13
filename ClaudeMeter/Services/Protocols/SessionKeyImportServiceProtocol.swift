@@ -13,6 +13,8 @@ enum SessionKeyImportError: LocalizedError {
     case safariAccessDenied
     case browserKeychainAccessDenied(String)
     case invalidImportedSessionKey
+    case allSessionsAlreadyAdded
+    case browserDataAccessDenied([String])
 
     var errorDescription: String? {
         switch self {
@@ -26,18 +28,32 @@ enum SessionKeyImportError: LocalizedError {
             return "Allow \(browserName) Safe Storage in Keychain, or paste your session."
         case .invalidImportedSessionKey:
             return "The imported Claude session key could not be validated."
+        case .browserDataAccessDenied(let browsers):
+            let names = browsers.joined(separator: ", ")
+            return "macOS blocks ClaudeMeter from reading browser data (\(names)). Give ClaudeMeter Full Disk Access in System Settings, then quit and reopen ClaudeMeter."
+        case .allSessionsAlreadyAdded:
+            return "Every Claude session found in your browsers is already added. Sign in with another account in a different browser or browser profile."
         }
     }
 
     var offersFullDiskAccessSettings: Bool {
-        if case .safariAccessDenied = self {
+        switch self {
+        case .safariAccessDenied, .browserDataAccessDenied:
             return true
+        default:
+            return false
         }
-        return false
     }
 }
 
 /// Protocol for importing Claude session keys from local browser data.
 protocol SessionKeyImportServiceProtocol: Actor {
+    /// First Claude session found in local browsers.
     func importSessionKey() async throws -> ImportedSessionKey
+
+    /// Every distinct Claude session found in local browsers and browser profiles.
+    func importAllSessionKeys() async throws -> [ImportedSessionKey]
+
+    /// Installed browsers whose data macOS hides from ClaudeMeter (Full Disk Access missing).
+    func blockedBrowserNames() async -> [String]
 }

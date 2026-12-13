@@ -19,6 +19,7 @@ enum DemoMode: String, CaseIterable {
     case loading
     case error
     case setupWizard
+    case twoAccounts
 
     static func fromArguments() -> DemoMode? {
         let args = CommandLine.arguments
@@ -39,6 +40,7 @@ enum DemoMode: String, CaseIterable {
         case .loading: "Loading spinner visible"
         case .error: "Error banner displayed"
         case .setupWizard: "First-time setup screen"
+        case .twoAccounts: "Two accounts side by side in the menu bar"
         }
     }
 }

@@ -96,8 +96,10 @@ final class MenuBarManager {
 
     private func observeIconUpdates() {
         withObservationTracking {
-            _ = appModel.usageData
-            _ = appModel.isLoading
+            _ = appModel.accountStates
+            _ = appModel.settings.accounts
+            _ = appModel.settings.menuBarDisplayMode
+            _ = appModel.settings.menuBarAccountId
             _ = appModel.settings.iconStyle
             _ = appModel.settings.isColoredIcon
         } onChange: { [weak self] in
@@ -112,13 +114,36 @@ final class MenuBarManager {
     private func updateIcon() {
         guard let button = statusItem?.button else { return }
 
-        let percentage = clamped(appModel.usageData?.sessionUsage.percentage ?? 0)
-        let weeklyPercentage = clamped(appModel.usageData?.weeklyUsage.percentage ?? 0)
-        let status = appModel.usageData?.primaryStatus ?? .safe
-        let isStale = appModel.usageData?.isStale ?? false
-        let isLoading = appModel.isLoading
         let style = appModel.settings.iconStyle
         let isColored = appModel.settings.isColoredIcon
+        let entries = appModel.settings.menuBarAccounts.map(iconEntry(for:))
+
+        if entries.count > 1 {
+            let key = "combined|\(style.rawValue)|\(isColored)|" + entries.map(\.cacheKey).joined(separator: "||")
+            let image = iconCache.get(key: key) ?? {
+                let rendered = iconRenderer.renderCombined(entries: entries, iconStyle: style, isColored: isColored)
+                iconCache.set(rendered, key: key)
+                return rendered
+            }()
+            button.image = image
+            button.setAccessibilityLabel("ClaudeMeter: " + entries.map { "\($0.label) \(Int($0.percentage))%" }.joined(separator: ", "))
+            return
+        }
+
+        let entry = entries.first ?? MenuBarIconEntry(
+            label: "",
+            percentage: 0,
+            weeklyPercentage: 0,
+            status: .safe,
+            isLoading: false,
+            isStale: false
+        )
+        let percentage = entry.percentage
+        let weeklyPercentage = entry.weeklyPercentage
+        let status = entry.status
+        let isStale = entry.isStale
+        let isLoading = entry.isLoading
+        button.setAccessibilityLabel("ClaudeMeter")
 
         if let cachedImage = iconCache.get(
             percentage: percentage,
@@ -157,6 +182,17 @@ final class MenuBarManager {
         button.image = image
     }
 
+    private func iconEntry(for account: ClaudeAccount) -> MenuBarIconEntry {
+        let state = appModel.state(for: account.id)
+        return MenuBarIconEntry(
+            label: account.shortLabel,
+            percentage: clamped(state.usageData?.sessionUsage.percentage ?? 0),
+            weeklyPercentage: clamped(state.usageData?.weeklyUsage.percentage ?? 0),
+            status: state.usageData?.primaryStatus ?? .safe,
+            isLoading: state.isLoading,
+            isStale: state.usageData?.isStale ?? false
+        )
+    }
 
     private func clamped(_ value: Double) -> Double {
         max(0, min(value, 100))

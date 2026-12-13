@@ -8,17 +8,40 @@ actor SessionKeyImportService: SessionKeyImportServiceProtocol {
 
     private let cookieClient: BrowserCookieClient
     private let browserImportOrder: [Browser]
+    private let blockedBrowsersProvider: @Sendable () -> [String]
 
     init(
         cookieClient: BrowserCookieClient = BrowserCookieClient(),
-        browserImportOrder: [Browser] = Browser.defaultImportOrder
+        browserImportOrder: [Browser] = Browser.defaultImportOrder,
+        blockedBrowsersProvider: @escaping @Sendable () -> [String] = { BrowserDataAccessProbe.blockedBrowserNames() }
     ) {
         self.cookieClient = cookieClient
         self.browserImportOrder = browserImportOrder
+        self.blockedBrowsersProvider = blockedBrowsersProvider
+    }
+
+    func blockedBrowserNames() async -> [String] {
+        blockedBrowsersProvider()
     }
 
     func importSessionKey() async throws -> ImportedSessionKey {
+        let all = try collectSessionKeys(stopAfterFirst: true)
+        guard let first = all.first else {
+            throw SessionKeyImportError.noSessionKeyFound
+        }
+        return first
+    }
+
+    func importAllSessionKeys() async throws -> [ImportedSessionKey] {
+        try collectSessionKeys(stopAfterFirst: false)
+    }
+
+    /// Scans browsers in import order. Each browser may trigger a macOS Keychain prompt,
+    /// so stop early when only one key is needed.
+    private func collectSessionKeys(stopAfterFirst: Bool) throws -> [ImportedSessionKey] {
         let query = BrowserCookieQuery(domains: ["claude.ai"], domainMatch: .suffix)
+        var found: [ImportedSessionKey] = []
+        var seenValues: Set<String> = []
         var sawAccessDenied = false
         var sawSafariAccessDenied = false
         var deniedKeychainBrowserName: String?
@@ -27,8 +50,14 @@ actor SessionKeyImportService: SessionKeyImportServiceProtocol {
             do {
                 let sources = try cookieClient.records(matching: query, in: browser)
                 for source in sources {
-                    if let imported = try importedSessionKey(from: source) {
-                        return imported
+                    guard let imported = try? importedSessionKey(from: source),
+                          !seenValues.contains(imported.value) else {
+                        continue
+                    }
+                    seenValues.insert(imported.value)
+                    found.append(imported)
+                    if stopAfterFirst {
+                        return found
                     }
                 }
             } catch let error as BrowserCookieError {
@@ -49,8 +78,15 @@ actor SessionKeyImportService: SessionKeyImportServiceProtocol {
             }
         }
 
+        if !found.isEmpty {
+            return found
+        }
         if let deniedKeychainBrowserName {
             throw SessionKeyImportError.browserKeychainAccessDenied(deniedKeychainBrowserName)
+        }
+        let blockedBrowsers = blockedBrowsersProvider()
+        if !blockedBrowsers.isEmpty {
+            throw SessionKeyImportError.browserDataAccessDenied(blockedBrowsers)
         }
         if sawSafariAccessDenied {
             throw SessionKeyImportError.safariAccessDenied

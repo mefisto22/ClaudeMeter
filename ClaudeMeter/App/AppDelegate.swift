@@ -21,6 +21,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     #endif
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // Unit tests use this app as host: never touch the real Keychain, settings or menu bar then.
+        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil {
+            return
+        }
+
         SessionKeyImportPromptCoordinator.install()
 
         guard let appModel else {

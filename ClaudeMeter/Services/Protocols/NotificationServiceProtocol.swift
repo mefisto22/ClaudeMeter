@@ -50,19 +50,48 @@ protocol NotificationServiceProtocol {
     /// Evaluate thresholds and send notifications for new usage data
     func evaluateThresholds(
         usageData: UsageData,
-        settings: AppSettings
+        settings: AppSettings,
+        account: ClaudeAccount
     ) async
 
-    /// Send threshold notification
+    /// Send threshold notification (accountName is shown when several accounts are configured)
+    func sendThresholdNotification(
+        percentage: Double,
+        threshold: UsageThresholdType,
+        resetTime: Date,
+        accountName: String?
+    ) async throws
+
+    /// Send session reset notification
+    func sendResetNotification(accountName: String?) async throws
+
+    /// Check system notification permissions
+    func checkNotificationPermissions() async -> Bool
+}
+
+extension NotificationServiceProtocol {
     func sendThresholdNotification(
         percentage: Double,
         threshold: UsageThresholdType,
         resetTime: Date
-    ) async throws
+    ) async throws {
+        try await sendThresholdNotification(
+            percentage: percentage,
+            threshold: threshold,
+            resetTime: resetTime,
+            accountName: nil
+        )
+    }
 
-    /// Send session reset notification
-    func sendResetNotification() async throws
+    func sendResetNotification() async throws {
+        try await sendResetNotification(accountName: nil)
+    }
+}
 
-    /// Check system notification permissions
-    func checkNotificationPermissions() async -> Bool
+extension UsageThresholdType {
+    /// Title prefixed with the account name when one is given.
+    func title(accountName: String?) -> String {
+        guard let accountName, !accountName.isEmpty else { return title }
+        return "\(accountName): \(title)"
+    }
 }

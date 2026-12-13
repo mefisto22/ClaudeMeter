@@ -44,6 +44,15 @@ struct UsagePopoverView: View {
             }
             .padding()
 
+            if appModel.settings.accounts.count > 1 {
+                accountPicker
+                    .padding(.horizontal)
+                    .padding(.bottom, 6)
+                menuBarSelectionPicker
+                    .padding(.horizontal)
+                    .padding(.bottom, 10)
+            }
+
             Divider()
 
             // Error banner
@@ -63,12 +72,14 @@ struct UsagePopoverView: View {
                         // Retry button for recoverable errors
                         Button("Retry") {
                             Task {
-                                await appModel.refreshUsage(forceRefresh: true)
+                                if let accountId = appModel.displayedAccount?.id {
+                                    await appModel.refreshUsage(accountId: accountId, forceRefresh: true)
+                                }
                             }
                         }
                         .buttonStyle(.bordered)
 
-                        // Update Key button for authentication errors
+                        // Update Key button for authentication errors (per account, in Settings)
                         if errorMessage.contains("invalid") || errorMessage.contains("expired") || errorMessage.contains("authentication") {
                             Button("Update Session Key") {
                                 openSettingsFront()
@@ -153,6 +164,54 @@ struct UsagePopoverView: View {
         .background(Color(nsColor: .windowBackgroundColor))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Usage Dashboard")
+    }
+
+    private var accountPicker: some View {
+        Picker("Account", selection: accountSelection) {
+            ForEach(appModel.settings.accounts) { account in
+                Text(accountPickerTitle(for: account)).tag(account.id)
+            }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .accessibilityLabel("Account")
+    }
+
+    /// What the menu bar icon shows: one account or all of them side by side.
+    private var menuBarSelectionPicker: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "menubar.rectangle")
+                .foregroundStyle(.secondary)
+            Text("Menu bar shows")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Spacer()
+            Picker("Menu bar shows", selection: $appModel.settings.menuBarSelection) {
+                ForEach(appModel.settings.accounts) { account in
+                    Text(account.name).tag(MenuBarSelection.account(account.id))
+                }
+                Divider()
+                Text("All accounts").tag(MenuBarSelection.all)
+            }
+            .pickerStyle(.menu)
+            .labelsHidden()
+            .controlSize(.small)
+            .fixedSize()
+        }
+    }
+
+    private var accountSelection: Binding<UUID> {
+        Binding(
+            get: { appModel.displayedAccount?.id ?? appModel.settings.accounts.first?.id ?? UUID() },
+            set: { appModel.selectedAccountId = $0 }
+        )
+    }
+
+    private func accountPickerTitle(for account: ClaudeAccount) -> String {
+        guard let usage = appModel.state(for: account.id).usageData else {
+            return account.name
+        }
+        return "\(account.name) · \(Int(usage.sessionUsage.percentage))%"
     }
 
     private func openSettingsFront() {

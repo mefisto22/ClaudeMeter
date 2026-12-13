@@ -3,20 +3,22 @@ import XCTest
 
 @MainActor
 final class AppModelTests: XCTestCase {
-    func test_bootstrap_withoutSessionKey_showsSetupState() async {
-        let usageService = UsageServiceStub(fetchUsageResult: .failure(TestError(message: TestConstants.unexpectedErrorMessage)))
-        let notificationService = NotificationServiceSpy()
-        let settingsRepository = SettingsRepositoryFake()
-        let keychainRepository = KeychainRepositoryFake()
+    private var settingsRepository: SettingsRepositoryFake!
+    private var keychainRepository: KeychainRepositoryFake!
+    private var cacheRepository: CacheRepositoryFake!
+    private var notificationService: NotificationServiceSpy!
 
-        let appModel = AppModel(
-            settingsRepository: settingsRepository,
-            keychainRepository: keychainRepository,
-            usageService: usageService,
-            notificationService: notificationService
-        )
+    override func setUp() async throws {
+        settingsRepository = SettingsRepositoryFake()
+        keychainRepository = KeychainRepositoryFake()
+        cacheRepository = CacheRepositoryFake()
+        notificationService = NotificationServiceSpy()
+    }
 
-        try? await keychainRepository.delete(account: "default")
+    // MARK: - Launch
+
+    func test_bootstrap_withoutAccounts_showsSetupState() async {
+        let appModel = makeAppModel(usageService: failingUsageService())
 
         await appModel.bootstrap()
 
@@ -26,24 +28,38 @@ final class AppModelTests: XCTestCase {
         XCTAssertNil(appModel.errorMessage)
     }
 
-    func test_userWithSessionKey_seesUsageAfterLaunch() async {
+    func test_bootstrap_migratesSingleAccountSessionKey() async throws {
         let expectedUsage = makeUsageData(percentage: TestConstants.sessionPercentage)
-        let usageService = UsageServiceStub(fetchUsageResult: .success(expectedUsage))
-        let notificationService = NotificationServiceSpy()
-        let settingsRepository = SettingsRepositoryFake()
-        let keychainRepository = KeychainRepositoryFake()
-
-        let appModel = AppModel(
-            settingsRepository: settingsRepository,
-            keychainRepository: keychainRepository,
-            usageService: usageService,
-            notificationService: notificationService
-        )
-
-        try? await keychainRepository.save(
+        let organizationId = UUID(uuidString: TestConstants.organizationUUIDString)
+        var legacySettings = AppSettings.default
+        legacySettings.cachedOrganizationId = organizationId
+        legacySettings.isFirstLaunch = false
+        await settingsRepository.save(legacySettingsOrFail: legacySettings)
+        try await keychainRepository.save(
             sessionKey: TestConstants.sessionKeyValue,
-            account: "default"
+            account: ClaudeAccount.legacyKeychainAccount
         )
+        let appModel = makeAppModel(usageService: UsageServiceStub(fetchUsageResult: .success(expectedUsage)))
+
+        await appModel.bootstrap()
+
+        let account = try XCTUnwrap(appModel.settings.accounts.first)
+        let movedKey = try await keychainRepository.retrieve(account: account.keychainAccount)
+        let legacyExists = await keychainRepository.exists(account: ClaudeAccount.legacyKeychainAccount)
+        XCTAssertEqual(appModel.settings.accounts.count, 1)
+        XCTAssertEqual(account.organizationId, organizationId)
+        XCTAssertNil(appModel.settings.cachedOrganizationId)
+        XCTAssertEqual(appModel.settings.menuBarAccountId, account.id)
+        XCTAssertEqual(movedKey, TestConstants.sessionKeyValue)
+        XCTAssertFalse(legacyExists)
+        XCTAssertTrue(appModel.isSetupComplete)
+        XCTAssertEqual(appModel.usageData, expectedUsage)
+    }
+
+    func test_userWithAccount_seesUsageAfterLaunch() async throws {
+        let expectedUsage = makeUsageData(percentage: TestConstants.sessionPercentage)
+        try await storeAccounts([makeAccount("Work")])
+        let appModel = makeAppModel(usageService: UsageServiceStub(fetchUsageResult: .success(expectedUsage)))
 
         await appModel.bootstrap()
 
@@ -54,50 +70,41 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(notificationService.lastEvaluatedUsageData, expectedUsage)
     }
 
-    func test_userWithSessionKey_seesErrorWhenUsageFailsAfterLaunch() async {
+    func test_userWithAccount_seesErrorWhenUsageFailsAfterLaunch() async throws {
         let failure = TestError(message: TestConstants.fetchFailureMessage)
-        let usageService = UsageServiceStub(fetchUsageResult: .failure(failure))
-        let notificationService = NotificationServiceSpy()
-        let settingsRepository = SettingsRepositoryFake()
-        let keychainRepository = KeychainRepositoryFake()
-
-        let appModel = AppModel(
-            settingsRepository: settingsRepository,
-            keychainRepository: keychainRepository,
-            usageService: usageService,
-            notificationService: notificationService
-        )
-
-        try? await keychainRepository.save(
-            sessionKey: TestConstants.sessionKeyValue,
-            account: "default"
-        )
+        try await storeAccounts([makeAccount("Work")])
+        let appModel = makeAppModel(usageService: UsageServiceStub(fetchUsageResult: .failure(failure)))
 
         await appModel.bootstrap()
 
-        XCTAssertTrue(appModel.isReady)
         XCTAssertTrue(appModel.isSetupComplete)
         XCTAssertNil(appModel.usageData)
         XCTAssertEqual(appModel.errorMessage, failure.localizedDescription)
         XCTAssertNil(notificationService.lastEvaluatedUsageData)
     }
 
-    func test_refreshingUsage_showsLatestUsageAndClearsError() async {
+    func test_bootstrap_publishesAccountIndexForExternalTools() async throws {
+        let work = makeAccount("Work")
+        let personal = makeAccount("Personal")
+        try await storeAccounts([work, personal], menuBarAccountId: personal.id)
+        let appModel = makeAppModel(usageService: failingUsageService())
+
+        await appModel.bootstrap()
+
+        let exportedAccounts = await cacheRepository.exportedAccounts
+        let exportedPrimary = await cacheRepository.exportedPrimaryAccountId
+        XCTAssertEqual(exportedAccounts.map(\.name), ["Work", "Personal"])
+        XCTAssertEqual(exportedPrimary, personal.id)
+    }
+
+    // MARK: - Refreshing
+
+    func test_refreshingUsage_showsLatestUsageAndClearsError() async throws {
         let expectedUsage = makeUsageData(percentage: TestConstants.sessionPercentage)
-        let usageService = UsageServiceStub(fetchUsageResult: .success(expectedUsage))
-        let notificationService = NotificationServiceSpy()
-        let settingsRepository = SettingsRepositoryFake()
-        let keychainRepository = KeychainRepositoryFake()
-
-        let appModel = AppModel(
-            settingsRepository: settingsRepository,
-            keychainRepository: keychainRepository,
-            usageService: usageService,
-            notificationService: notificationService
+        let appModel = try await makeReadyAppModel(
+            accounts: [makeAccount("Work")],
+            usageService: UsageServiceStub(fetchUsageResult: .success(expectedUsage))
         )
-
-        appModel.isSetupComplete = true
-        appModel.errorMessage = TestConstants.previousErrorMessage
 
         await appModel.refreshUsage(forceRefresh: true)
 
@@ -108,21 +115,12 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(notificationService.lastEvaluatedUsageData, expectedUsage)
     }
 
-    func test_refreshingUsage_showsErrorWhenFetchFails() async {
+    func test_refreshingUsage_showsErrorWhenFetchFails() async throws {
         let failure = TestError(message: TestConstants.fetchFailureMessage)
-        let usageService = UsageServiceStub(fetchUsageResult: .failure(failure))
-        let notificationService = NotificationServiceSpy()
-        let settingsRepository = SettingsRepositoryFake()
-        let keychainRepository = KeychainRepositoryFake()
-
-        let appModel = AppModel(
-            settingsRepository: settingsRepository,
-            keychainRepository: keychainRepository,
-            usageService: usageService,
-            notificationService: notificationService
+        let appModel = try await makeReadyAppModel(
+            accounts: [makeAccount("Work")],
+            usageService: UsageServiceStub(fetchUsageResult: .failure(failure))
         )
-
-        appModel.isSetupComplete = true
 
         await appModel.refreshUsage(forceRefresh: false)
 
@@ -133,119 +131,203 @@ final class AppModelTests: XCTestCase {
         XCTAssertNil(notificationService.lastEvaluatedUsageData)
     }
 
-    func test_refreshingUsage_hidesUsageWhenSetupIncomplete() async {
-        let usageService = UsageServiceStub(fetchUsageResult: .failure(TestError(message: TestConstants.unexpectedErrorMessage)))
-        let notificationService = NotificationServiceSpy()
-        let settingsRepository = SettingsRepositoryFake()
-        let keychainRepository = KeychainRepositoryFake()
-
-        let appModel = AppModel(
-            settingsRepository: settingsRepository,
-            keychainRepository: keychainRepository,
-            usageService: usageService,
-            notificationService: notificationService
-        )
-
-        appModel.isSetupComplete = false
-        appModel.usageData = makeUsageData(percentage: TestConstants.cachedPercentage)
+    func test_refreshingUsage_withoutAccounts_clearsUsage() async {
+        let appModel = makeAppModel(usageService: failingUsageService())
+        appModel.accountStates[UUID()] = AccountUsageState(usageData: makeUsageData(percentage: 50))
 
         await appModel.refreshUsage(forceRefresh: false)
 
-        XCTAssertNil(appModel.usageData)
+        XCTAssertTrue(appModel.accountStates.isEmpty)
         XCTAssertNil(notificationService.lastEvaluatedUsageData)
     }
 
-    func test_userWithInvalidSessionKey_staysInSetup() async throws {
+    func test_twoAccounts_areRefreshedIndependently() async throws {
+        let workUsage = makeUsageData(percentage: 72)
+        let failure = TestError(message: TestConstants.fetchFailureMessage)
+        let work = makeAccount("Work")
+        let personal = makeAccount("Personal")
         let usageService = UsageServiceStub(
             fetchUsageResult: .failure(TestError(message: TestConstants.unexpectedErrorMessage)),
-            isSessionKeyValid: false
+            resultsByAccountName: ["Work": .success(workUsage), "Personal": .failure(failure)]
         )
-        let notificationService = NotificationServiceSpy()
-        let settingsRepository = SettingsRepositoryFake()
-        let keychainRepository = KeychainRepositoryFake()
+        let appModel = try await makeReadyAppModel(accounts: [work, personal], usageService: usageService)
 
-        let appModel = AppModel(
-            settingsRepository: settingsRepository,
-            keychainRepository: keychainRepository,
-            usageService: usageService,
-            notificationService: notificationService
+        await appModel.refreshUsage(forceRefresh: true)
+
+        XCTAssertEqual(appModel.state(for: work.id).usageData, workUsage)
+        XCTAssertNil(appModel.state(for: work.id).errorMessage)
+        XCTAssertNil(appModel.state(for: personal.id).usageData)
+        XCTAssertEqual(appModel.state(for: personal.id).errorMessage, failure.localizedDescription)
+        XCTAssertEqual(Set(notificationService.evaluatedAccountIds), [work.id])
+    }
+
+    func test_popoverSelection_showsSelectedAccountUsage() async throws {
+        let work = makeAccount("Work")
+        let personal = makeAccount("Personal")
+        let personalUsage = makeUsageData(percentage: 18)
+        let usageService = UsageServiceStub(
+            fetchUsageResult: .success(makeUsageData(percentage: 72)),
+            resultsByAccountName: ["Personal": .success(personalUsage)]
         )
+        let appModel = try await makeReadyAppModel(accounts: [work, personal], usageService: usageService)
+        await appModel.refreshUsage(forceRefresh: true)
+
+        appModel.selectedAccountId = personal.id
+
+        XCTAssertEqual(appModel.displayedAccount, personal)
+        XCTAssertEqual(appModel.usageData, personalUsage)
+    }
+
+    // MARK: - Adding Accounts
+
+    func test_userWithInvalidSessionKey_staysInSetup() async throws {
+        let appModel = makeAppModel(usageService: UsageServiceStub(
+            fetchUsageResult: .failure(TestError(message: TestConstants.unexpectedErrorMessage)),
+            isSessionKeyValid: false
+        ))
 
         let result = try await appModel.validateAndSaveSessionKey(TestConstants.sessionKeyValue)
 
         XCTAssertFalse(result)
         XCTAssertFalse(appModel.isSetupComplete)
         XCTAssertTrue(appModel.settings.isFirstLaunch)
-        XCTAssertNil(appModel.settings.cachedOrganizationId)
+        XCTAssertTrue(appModel.settings.accounts.isEmpty)
         XCTAssertNil(appModel.usageData)
     }
 
     func test_userWithValidSessionKey_entersUsageAndLoadsData() async throws {
         let expectedUsage = makeUsageData(percentage: TestConstants.sessionPercentage)
-        let organization = Organization(
-            id: 1,
-            uuid: TestConstants.organizationUUIDString,
-            name: "Test Org"
-        )
-        let usageService = UsageServiceStub(
+        let appModel = makeAppModel(usageService: UsageServiceStub(
             fetchUsageResult: .success(expectedUsage),
-            organizations: [organization],
+            organizations: [testOrganization],
             isSessionKeyValid: true
-        )
-        let notificationService = NotificationServiceSpy()
-        let settingsRepository = SettingsRepositoryFake()
-        let keychainRepository = KeychainRepositoryFake()
-
-        let appModel = AppModel(
-            settingsRepository: settingsRepository,
-            keychainRepository: keychainRepository,
-            usageService: usageService,
-            notificationService: notificationService
-        )
+        ))
 
         let result = try await appModel.validateAndSaveSessionKey(TestConstants.sessionKeyValue)
 
+        let account = try XCTUnwrap(appModel.settings.accounts.first)
+        let savedKey = try await keychainRepository.retrieve(account: account.keychainAccount)
         XCTAssertTrue(result)
         XCTAssertTrue(appModel.isSetupComplete)
         XCTAssertFalse(appModel.settings.isFirstLaunch)
-        XCTAssertEqual(
-            appModel.settings.cachedOrganizationId,
-            UUID(uuidString: TestConstants.organizationUUIDString)
-        )
+        XCTAssertEqual(account.name, "Account 1")
+        XCTAssertEqual(account.shortLabel, "1")
+        XCTAssertEqual(account.organizationId, UUID(uuidString: TestConstants.organizationUUIDString))
+        XCTAssertEqual(account.organizationName, "Test Org")
+        XCTAssertEqual(appModel.settings.menuBarAccountId, account.id)
+        XCTAssertEqual(savedKey, TestConstants.sessionKeyValue)
         XCTAssertEqual(appModel.usageData, expectedUsage)
     }
 
+    func test_addingSecondAccount_keepsMenuBarOnFirstAccount() async throws {
+        let appModel = makeAppModel(usageService: UsageServiceStub(
+            fetchUsageResult: .success(makeUsageData(percentage: TestConstants.sessionPercentage)),
+            organizations: [testOrganization]
+        ))
+
+        let first = try await appModel.addAccount(sessionKey: TestConstants.sessionKeyValue)
+        let second = try await appModel.addAccount(sessionKey: "sk-ant-second-session-key", name: "Personal")
+
+        XCTAssertEqual(appModel.settings.accounts.map(\.name), ["Account 1", "Personal"])
+        XCTAssertEqual(second?.shortLabel, "2")
+        XCTAssertEqual(appModel.settings.menuBarAccountId, first?.id)
+        XCTAssertEqual(appModel.settings.menuBarAccounts.map(\.id), [first?.id])
+    }
+
+    func test_addingSameSessionTwice_isRejected() async throws {
+        let appModel = makeAppModel(usageService: UsageServiceStub(
+            fetchUsageResult: .success(makeUsageData(percentage: TestConstants.sessionPercentage)),
+            organizations: [testOrganization]
+        ))
+        try await appModel.addAccount(sessionKey: TestConstants.sessionKeyValue, name: "Work")
+
+        do {
+            try await appModel.addAccount(sessionKey: TestConstants.sessionKeyValue)
+            XCTFail("Expected accountAlreadyAdded")
+        } catch AppError.accountAlreadyAdded(let name) {
+            XCTAssertEqual(name, "Work")
+            XCTAssertEqual(appModel.settings.accounts.count, 1)
+        }
+    }
+
+    func test_addingAccountBeyondLimit_isRejected() async throws {
+        let accounts = (1...ClaudeAccount.maxCount).map { makeAccount("A\($0)") }
+        let appModel = try await makeReadyAppModel(
+            accounts: accounts,
+            usageService: UsageServiceStub(
+                fetchUsageResult: .success(makeUsageData(percentage: 10)),
+                organizations: [testOrganization]
+            )
+        )
+
+        XCTAssertFalse(appModel.canAddAccount)
+        do {
+            try await appModel.addAccount(sessionKey: "sk-ant-one-too-many-key")
+            XCTFail("Expected accountLimitReached")
+        } catch AppError.accountLimitReached {
+            XCTAssertEqual(appModel.settings.accounts.count, ClaudeAccount.maxCount)
+        }
+    }
+
+    func test_userWithValidSessionKeyWithoutOrganization_staysInSetup() async {
+        let appModel = makeAppModel(usageService: UsageServiceStub(
+            fetchUsageResult: .failure(TestError(message: TestConstants.unexpectedErrorMessage)),
+            organizations: [],
+            isSessionKeyValid: true
+        ))
+
+        do {
+            _ = try await appModel.validateAndSaveSessionKey(TestConstants.sessionKeyValue)
+            XCTFail("Expected organizationNotFound to be thrown")
+        } catch AppError.organizationNotFound {
+            XCTAssertFalse(appModel.isSetupComplete)
+            XCTAssertNil(appModel.usageData)
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
+    }
+
+    func test_updatingSessionKey_replacesKeyOfThatAccountOnly() async throws {
+        let work = makeAccount("Work")
+        let personal = makeAccount("Personal")
+        let appModel = try await makeReadyAppModel(
+            accounts: [work, personal],
+            usageService: UsageServiceStub(
+                fetchUsageResult: .success(makeUsageData(percentage: 10)),
+                organizations: [testOrganization]
+            )
+        )
+
+        let result = try await appModel.updateSessionKey(accountId: personal.id, sessionKey: "sk-ant-new-personal-key")
+
+        let workKey = try await keychainRepository.retrieve(account: work.keychainAccount)
+        let personalKey = try await keychainRepository.retrieve(account: personal.keychainAccount)
+        XCTAssertTrue(result)
+        XCTAssertEqual(workKey, sessionKeyValue(for: work))
+        XCTAssertEqual(personalKey, "sk-ant-new-personal-key")
+        XCTAssertEqual(appModel.settings.account(withId: personal.id)?.organizationName, "Test Org")
+    }
+
+    // MARK: - Browser Import
+
     func test_importingSessionKey_savesImportedKeyAndLoadsData() async throws {
         let expectedUsage = makeUsageData(percentage: TestConstants.sessionPercentage)
-        let organization = Organization(
-            id: 1,
-            uuid: TestConstants.organizationUUIDString,
-            name: "Test Org"
-        )
-        let usageService = UsageServiceStub(
-            fetchUsageResult: .success(expectedUsage),
-            organizations: [organization],
-            isSessionKeyValid: true
-        )
-        let notificationService = NotificationServiceSpy()
-        let settingsRepository = SettingsRepositoryFake()
-        let keychainRepository = KeychainRepositoryFake()
-        let importService = SessionKeyImportServiceStub(result: .success(ImportedSessionKey(
-            value: TestConstants.sessionKeyValue,
-            sourceDescription: "Chrome Default"
-        )))
-
-        let appModel = AppModel(
-            settingsRepository: settingsRepository,
-            keychainRepository: keychainRepository,
-            usageService: usageService,
-            notificationService: notificationService,
-            sessionKeyImportService: importService
+        let appModel = makeAppModel(
+            usageService: UsageServiceStub(
+                fetchUsageResult: .success(expectedUsage),
+                organizations: [testOrganization],
+                isSessionKeyValid: true
+            ),
+            importService: SessionKeyImportServiceStub(result: .success(ImportedSessionKey(
+                value: TestConstants.sessionKeyValue,
+                sourceDescription: "Chrome Default"
+            )))
         )
 
         let imported = try await appModel.importAndSaveSessionKey()
-        let savedKey = try await keychainRepository.retrieve(account: "default")
 
+        let account = try XCTUnwrap(appModel.settings.accounts.first)
+        let savedKey = try await keychainRepository.retrieve(account: account.keychainAccount)
         XCTAssertEqual(imported.sourceDescription, "Chrome Default")
         XCTAssertEqual(savedKey, TestConstants.sessionKeyValue)
         XCTAssertTrue(appModel.isSetupComplete)
@@ -253,25 +335,16 @@ final class AppModelTests: XCTestCase {
     }
 
     func test_importingSessionKey_whenImportedKeyInvalid_staysInSetup() async throws {
-        let usageService = UsageServiceStub(
-            fetchUsageResult: .failure(TestError(message: TestConstants.unexpectedErrorMessage)),
-            organizations: [],
-            isSessionKeyValid: false
-        )
-        let notificationService = NotificationServiceSpy()
-        let settingsRepository = SettingsRepositoryFake()
-        let keychainRepository = KeychainRepositoryFake()
-        let importService = SessionKeyImportServiceStub(result: .success(ImportedSessionKey(
-            value: TestConstants.sessionKeyValue,
-            sourceDescription: "Chrome Default"
-        )))
-
-        let appModel = AppModel(
-            settingsRepository: settingsRepository,
-            keychainRepository: keychainRepository,
-            usageService: usageService,
-            notificationService: notificationService,
-            sessionKeyImportService: importService
+        let appModel = makeAppModel(
+            usageService: UsageServiceStub(
+                fetchUsageResult: .failure(TestError(message: TestConstants.unexpectedErrorMessage)),
+                organizations: [],
+                isSessionKeyValid: false
+            ),
+            importService: SessionKeyImportServiceStub(result: .success(ImportedSessionKey(
+                value: TestConstants.sessionKeyValue,
+                sourceDescription: "Chrome Default"
+            )))
         )
 
         do {
@@ -285,78 +358,117 @@ final class AppModelTests: XCTestCase {
         }
     }
 
-    func test_userWithValidSessionKeyWithoutOrganization_staysInSetup() async {
-        let usageService = UsageServiceStub(
-            fetchUsageResult: .failure(TestError(message: TestConstants.unexpectedErrorMessage)),
-            organizations: [],
-            isSessionKeyValid: true
+    func test_importableSessionKeys_skipsSessionsAlreadyAdded() async throws {
+        let work = makeAccount("Work")
+        let appModel = try await makeReadyAppModel(
+            accounts: [work],
+            usageService: failingUsageService(),
+            importService: SessionKeyImportServiceStub(results: .success([
+                ImportedSessionKey(value: sessionKeyValue(for: work), sourceDescription: "Chrome Default"),
+                ImportedSessionKey(value: "sk-ant-personal-session-key", sourceDescription: "Chrome Profile 2"),
+            ]))
         )
-        let notificationService = NotificationServiceSpy()
-        let settingsRepository = SettingsRepositoryFake()
-        let keychainRepository = KeychainRepositoryFake()
 
-        let appModel = AppModel(
-            settingsRepository: settingsRepository,
-            keychainRepository: keychainRepository,
-            usageService: usageService,
-            notificationService: notificationService
+        let importable = try await appModel.importableSessionKeys()
+
+        XCTAssertEqual(importable.map(\.sourceDescription), ["Chrome Profile 2"])
+    }
+
+    func test_importableSessionKeys_whenEverySessionIsAdded_explains() async throws {
+        let work = makeAccount("Work")
+        let appModel = try await makeReadyAppModel(
+            accounts: [work],
+            usageService: failingUsageService(),
+            importService: SessionKeyImportServiceStub(results: .success([
+                ImportedSessionKey(value: sessionKeyValue(for: work), sourceDescription: "Chrome Default"),
+            ]))
         )
 
         do {
-            _ = try await appModel.validateAndSaveSessionKey(TestConstants.sessionKeyValue)
-            XCTFail("Expected organizationNotFound to be thrown")
-        } catch AppError.organizationNotFound {
-            XCTAssertFalse(appModel.isSetupComplete)
-            XCTAssertNil(appModel.usageData)
-        } catch {
-            XCTFail("Unexpected error: \(error)")
+            _ = try await appModel.importableSessionKeys()
+            XCTFail("Expected allSessionsAlreadyAdded")
+        } catch SessionKeyImportError.allSessionsAlreadyAdded {
+            // Expected
         }
     }
 
-    func test_userClearsSession_returnsToSetupState() async throws {
-        let usageService = UsageServiceStub(fetchUsageResult: .failure(TestError(message: TestConstants.unexpectedErrorMessage)))
-        let notificationService = NotificationServiceSpy()
-        let settingsRepository = SettingsRepositoryFake()
-        let keychainRepository = KeychainRepositoryFake()
-
-        let appModel = AppModel(
-            settingsRepository: settingsRepository,
-            keychainRepository: keychainRepository,
-            usageService: usageService,
-            notificationService: notificationService
+    func test_importableSessionKeys_whenOtherBrowsersAreBlocked_asksForFullDiskAccess() async throws {
+        let work = makeAccount("Work")
+        let importService = SessionKeyImportServiceStub(results: .success([
+            ImportedSessionKey(value: sessionKeyValue(for: work), sourceDescription: "Brave Default"),
+        ]))
+        await importService.setBlockedBrowsers(["Safari", "Chrome"])
+        let appModel = try await makeReadyAppModel(
+            accounts: [work],
+            usageService: failingUsageService(),
+            importService: importService
         )
 
-        appModel.isSetupComplete = true
-        appModel.usageData = makeUsageData(percentage: TestConstants.cachedPercentage)
-        appModel.errorMessage = TestConstants.fetchFailureMessage
+        do {
+            _ = try await appModel.importableSessionKeys()
+            XCTFail("Expected browserDataAccessDenied")
+        } catch SessionKeyImportError.browserDataAccessDenied(let browsers) {
+            XCTAssertEqual(browsers, ["Safari", "Chrome"])
+            XCTAssertTrue(SessionKeyImportError.browserDataAccessDenied(browsers).offersFullDiskAccessSettings)
+        }
+    }
 
-        var updatedSettings = appModel.settings
-        updatedSettings.cachedOrganizationId = UUID(uuidString: TestConstants.organizationUUIDString)
-        updatedSettings.isFirstLaunch = false
-        appModel.settings = updatedSettings
+    // MARK: - Removing and Renaming
 
-        try await appModel.clearSessionKey()
+    func test_removingMenuBarAccount_movesMenuBarToRemainingAccount() async throws {
+        let work = makeAccount("Work")
+        let personal = makeAccount("Personal")
+        let appModel = try await makeReadyAppModel(
+            accounts: [work, personal],
+            menuBarAccountId: work.id,
+            usageService: UsageServiceStub(fetchUsageResult: .success(makeUsageData(percentage: 10)))
+        )
+        await appModel.refreshUsage(forceRefresh: true)
+
+        try await appModel.removeAccount(work.id)
+
+        let workKeyExists = await keychainRepository.exists(account: work.keychainAccount)
+        let removedIds = await cacheRepository.removedAccountIds
+        XCTAssertEqual(appModel.settings.accounts, [personal])
+        XCTAssertEqual(appModel.settings.menuBarAccountId, personal.id)
+        XCTAssertNil(appModel.accountStates[work.id])
+        XCTAssertFalse(workKeyExists)
+        XCTAssertEqual(removedIds, [work.id])
+        XCTAssertTrue(appModel.isSetupComplete)
+    }
+
+    func test_removingLastAccount_returnsToSetupState() async throws {
+        let work = makeAccount("Work")
+        let appModel = try await makeReadyAppModel(
+            accounts: [work],
+            usageService: UsageServiceStub(fetchUsageResult: .success(makeUsageData(percentage: 10)))
+        )
+        await appModel.refreshUsage(forceRefresh: true)
+
+        try await appModel.removeAccount(work.id)
 
         XCTAssertFalse(appModel.isSetupComplete)
         XCTAssertNil(appModel.usageData)
         XCTAssertNil(appModel.errorMessage)
-        XCTAssertNil(appModel.settings.cachedOrganizationId)
+        XCTAssertTrue(appModel.settings.accounts.isEmpty)
         XCTAssertTrue(appModel.settings.isFirstLaunch)
     }
 
-    func test_userWithNotificationPermission_doesNotSeePermissionPrompt() async {
-        let usageService = UsageServiceStub(fetchUsageResult: .failure(TestError(message: TestConstants.unexpectedErrorMessage)))
-        let notificationService = NotificationServiceSpy()
-        notificationService.hasPermission = true
-        let settingsRepository = SettingsRepositoryFake()
-        let keychainRepository = KeychainRepositoryFake()
+    func test_renamingAccount_updatesNameAndLabel() async throws {
+        let work = makeAccount("Work")
+        let appModel = try await makeReadyAppModel(accounts: [work], usageService: failingUsageService())
 
-        let appModel = AppModel(
-            settingsRepository: settingsRepository,
-            keychainRepository: keychainRepository,
-            usageService: usageService,
-            notificationService: notificationService
-        )
+        appModel.renameAccount(work.id, name: "  Office ", shortLabel: "Office")
+
+        XCTAssertEqual(appModel.settings.accounts.first?.name, "Office")
+        XCTAssertEqual(appModel.settings.accounts.first?.shortLabel, "Of")
+    }
+
+    // MARK: - Notifications
+
+    func test_userWithNotificationPermission_doesNotSeePermissionPrompt() async {
+        notificationService.hasPermission = true
+        let appModel = makeAppModel(usageService: failingUsageService())
 
         await appModel.requestNotificationPermissionIfNeeded()
 
@@ -364,18 +476,8 @@ final class AppModelTests: XCTestCase {
     }
 
     func test_userWithoutNotificationPermission_isPromptedForPermission() async {
-        let usageService = UsageServiceStub(fetchUsageResult: .failure(TestError(message: TestConstants.unexpectedErrorMessage)))
-        let notificationService = NotificationServiceSpy()
         notificationService.hasPermission = false
-        let settingsRepository = SettingsRepositoryFake()
-        let keychainRepository = KeychainRepositoryFake()
-
-        let appModel = AppModel(
-            settingsRepository: settingsRepository,
-            keychainRepository: keychainRepository,
-            usageService: usageService,
-            notificationService: notificationService
-        )
+        let appModel = makeAppModel(usageService: failingUsageService())
 
         await appModel.requestNotificationPermissionIfNeeded()
 
@@ -383,26 +485,85 @@ final class AppModelTests: XCTestCase {
     }
 
     func test_userSendsTestNotification_triggersNotificationService() async throws {
-        let usageService = UsageServiceStub(fetchUsageResult: .failure(TestError(message: TestConstants.unexpectedErrorMessage)))
-        let notificationService = NotificationServiceSpy()
-        let settingsRepository = SettingsRepositoryFake()
-        let keychainRepository = KeychainRepositoryFake()
-
-        let appModel = AppModel(
-            settingsRepository: settingsRepository,
-            keychainRepository: keychainRepository,
-            usageService: usageService,
-            notificationService: notificationService
-        )
+        let appModel = makeAppModel(usageService: failingUsageService())
 
         try await appModel.sendTestNotification()
 
         XCTAssertEqual(notificationService.sentThresholdType, .warning)
         XCTAssertEqual(notificationService.sentThresholdPercentage, 85.0)
     }
+
+    // MARK: - Helpers
+
+    private var testOrganization: Organization {
+        Organization(id: 1, uuid: TestConstants.organizationUUIDString, name: "Test Org")
+    }
+
+    private func makeAppModel(
+        usageService: UsageServiceStub,
+        importService: SessionKeyImportServiceStub? = nil
+    ) -> AppModel {
+        AppModel(
+            settingsRepository: settingsRepository,
+            keychainRepository: keychainRepository,
+            cacheRepository: cacheRepository,
+            usageService: usageService,
+            notificationService: notificationService,
+            sessionKeyImportService: importService ?? SessionKeyImportServiceStub(
+                result: .failure(SessionKeyImportError.noSessionKeyFound)
+            )
+        )
+    }
+
+    /// App model bootstrapped with the given accounts already saved.
+    private func makeReadyAppModel(
+        accounts: [ClaudeAccount],
+        menuBarAccountId: UUID? = nil,
+        usageService: UsageServiceStub,
+        importService: SessionKeyImportServiceStub? = nil
+    ) async throws -> AppModel {
+        try await storeAccounts(accounts, menuBarAccountId: menuBarAccountId)
+        let appModel = makeAppModel(usageService: usageService, importService: importService)
+        await appModel.bootstrap()
+        return appModel
+    }
+
+    private func storeAccounts(_ accounts: [ClaudeAccount], menuBarAccountId: UUID? = nil) async throws {
+        var settings = AppSettings.default
+        settings.accounts = accounts
+        settings.menuBarAccountId = menuBarAccountId ?? accounts.first?.id
+        settings.isFirstLaunch = accounts.isEmpty
+        try await settingsRepository.save(settings)
+        for account in accounts {
+            try await keychainRepository.save(
+                sessionKey: sessionKeyValue(for: account),
+                account: account.keychainAccount
+            )
+        }
+    }
+
+    private func failingUsageService() -> UsageServiceStub {
+        UsageServiceStub(fetchUsageResult: .failure(TestError(message: TestConstants.unexpectedErrorMessage)))
+    }
 }
 
-// MARK: - Helpers
+private func makeAccount(_ name: String) -> ClaudeAccount {
+    ClaudeAccount(
+        name: name,
+        shortLabel: String(name.prefix(1)),
+        organizationId: UUID(uuidString: TestConstants.organizationUUIDString)
+    )
+}
+
+private func sessionKeyValue(for account: ClaudeAccount) -> String {
+    "sk-ant-\(account.name.lowercased())-session-key"
+}
+
+private extension SettingsRepositoryFake {
+    func save(legacySettingsOrFail settings: AppSettings) async {
+        try? await save(settings)
+    }
+}
 
 private func makeUsageData(percentage: Double) -> UsageData {
     let resetDate = Date().addingTimeInterval(TestConstants.oneHourInterval)

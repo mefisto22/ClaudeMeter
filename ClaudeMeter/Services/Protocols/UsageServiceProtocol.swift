@@ -9,12 +9,9 @@ import Foundation
 
 /// Protocol for Claude.ai usage operations
 protocol UsageServiceProtocol: Actor {
-    /// Fetch usage data for the user's organization
+    /// Fetch usage data of one account
     /// - Parameter forceRefresh: If true, clears cache before fetching new data
-    func fetchUsage(forceRefresh: Bool) async throws -> UsageData
-
-    /// Fetch list of organizations for the user (from keychain)
-    func fetchOrganizations() async throws -> [Organization]
+    func fetchUsage(for account: ClaudeAccount, forceRefresh: Bool) async throws -> UsageData
 
     /// Fetch list of organizations with explicit session key (for setup)
     func fetchOrganizations(sessionKey: SessionKey) async throws -> [Organization]
