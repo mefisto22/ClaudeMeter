@@ -135,3 +135,6 @@ Temporary Items
 
 # AppCode
 .idea/
+
+# Local working notes (not published)
+handoff.md
