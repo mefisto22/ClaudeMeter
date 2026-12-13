@@ -15,74 +15,62 @@ enum DemoDataFactory {
     static func configure(_ appModel: AppModel, for mode: DemoMode) {
         switch mode {
         case .safeUsage:
-            appModel.applyDemoState(
-                usageData: makeUsageData(sessionPercentage: 42, weeklyPercentage: 10),
-                isSetupComplete: true,
-                errorMessage: nil,
-                isLoading: false
-            )
+            apply(appModel, usage: makeUsageData(sessionPercentage: 42, weeklyPercentage: 10))
 
         case .warningUsage:
-            appModel.applyDemoState(
-                usageData: makeUsageData(sessionPercentage: 72, weeklyPercentage: 45),
-                isSetupComplete: true,
-                errorMessage: nil,
-                isLoading: false
-            )
+            apply(appModel, usage: makeUsageData(sessionPercentage: 72, weeklyPercentage: 45))
 
         case .criticalUsage:
-            appModel.applyDemoState(
-                usageData: makeUsageData(sessionPercentage: 92, weeklyPercentage: 85),
-                isSetupComplete: true,
-                errorMessage: nil,
-                isLoading: false
-            )
+            apply(appModel, usage: makeUsageData(sessionPercentage: 92, weeklyPercentage: 85))
 
         case .exceededUsage:
-            appModel.applyDemoState(
-                usageData: makeUsageData(sessionPercentage: 105, weeklyPercentage: 100),
-                isSetupComplete: true,
-                errorMessage: nil,
-                isLoading: false
-            )
+            apply(appModel, usage: makeUsageData(sessionPercentage: 105, weeklyPercentage: 100))
 
         case .withSonnet:
-            appModel.applyDemoState(
-                usageData: makeUsageData(
-                    sessionPercentage: 65,
-                    weeklyPercentage: 40,
-                    sonnetPercentage: 25
-                ),
-                isSetupComplete: true,
-                errorMessage: nil,
-                isLoading: false
-            )
+            apply(appModel, usage: makeUsageData(
+                sessionPercentage: 65,
+                weeklyPercentage: 40,
+                sonnetPercentage: 25
+            ))
             appModel.settings.isSonnetUsageShown = true
 
         case .loading:
-            appModel.applyDemoState(
-                usageData: nil,
-                isSetupComplete: true,
-                errorMessage: nil,
-                isLoading: true
-            )
+            apply(appModel, usage: nil, isLoading: true)
 
         case .error:
-            appModel.applyDemoState(
-                usageData: makeUsageData(sessionPercentage: 55, weeklyPercentage: 30),
-                isSetupComplete: true,
-                errorMessage: "Unable to connect to Claude.ai. Check your internet connection.",
-                isLoading: false
+            apply(
+                appModel,
+                usage: makeUsageData(sessionPercentage: 55, weeklyPercentage: 30),
+                errorMessage: "Unable to connect to Claude.ai. Check your internet connection."
             )
 
         case .setupWizard:
-            appModel.applyDemoState(
-                usageData: nil,
-                isSetupComplete: false,
-                errorMessage: nil,
-                isLoading: false
-            )
+            appModel.applyDemoState(accounts: [])
+
+        case .twoAccounts:
+            let work = ClaudeAccount(name: "Work", shortLabel: "W")
+            let personal = ClaudeAccount(name: "Personal", shortLabel: "P")
+            appModel.applyDemoState(accounts: [
+                (work, AccountUsageState(usageData: makeUsageData(sessionPercentage: 72, weeklyPercentage: 45))),
+                (personal, AccountUsageState(usageData: makeUsageData(sessionPercentage: 18, weeklyPercentage: 30))),
+            ])
         }
+    }
+
+    private static func apply(
+        _ appModel: AppModel,
+        usage: UsageData?,
+        errorMessage: String? = nil,
+        isLoading: Bool = false
+    ) {
+        let account = ClaudeAccount(name: "Personal", shortLabel: "P")
+        let state = AccountUsageState(
+            usageData: usage,
+            isLoading: isLoading,
+            isRefreshing: false,
+            errorMessage: errorMessage
+        )
+        appModel.applyDemoState(accounts: [(account, state)])
     }
 
     /// Creates UsageData with the given percentages.

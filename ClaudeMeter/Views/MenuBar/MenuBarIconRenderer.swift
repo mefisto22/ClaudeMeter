@@ -42,4 +42,24 @@ struct MenuBarIconRenderer {
         nsImage.isTemplate = !isColored
         return nsImage
     }
+
+    /// Renders several accounts side by side.
+    func renderCombined(
+        entries: [MenuBarIconEntry],
+        iconStyle: IconStyle,
+        isColored: Bool = true
+    ) -> NSImage {
+        let renderer = ImageRenderer(content: CombinedMenuBarIconView(entries: entries, iconStyle: iconStyle))
+        renderer.scale = NSScreen.main?.backingScaleFactor ?? 2.0
+
+        guard let nsImage = renderer.nsImage else {
+            return NSImage(
+                systemSymbolName: "exclamationmark.triangle",
+                accessibilityDescription: "Error"
+            ) ?? NSImage()
+        }
+
+        nsImage.isTemplate = !isColored
+        return nsImage
+    }
 }

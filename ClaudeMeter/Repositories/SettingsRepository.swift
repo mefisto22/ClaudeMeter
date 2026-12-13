@@ -12,6 +12,7 @@ actor SettingsRepository: SettingsRepositoryProtocol {
     private let userDefaults: UserDefaults
     private let settingsKey = "app_settings"
     private let notificationStateKey = "notification_state"
+    private let notificationStatesKey = "notification_states"
 
     init(userDefaults: UserDefaults = .standard) {
         self.userDefaults = userDefaults
@@ -63,5 +64,20 @@ actor SettingsRepository: SettingsRepositoryProtocol {
         let encoder = JSONEncoder()
         let data = try encoder.encode(state)
         userDefaults.set(data, forKey: notificationStateKey)
+    }
+
+    /// Load per-account notification states from UserDefaults
+    func loadNotificationStates() async -> [String: NotificationState] {
+        guard let data = userDefaults.data(forKey: notificationStatesKey) else {
+            return [:]
+        }
+        return (try? JSONDecoder().decode([String: NotificationState].self, from: data)) ?? [:]
+    }
+
+    /// Save per-account notification states to UserDefaults
+    func saveNotificationStates(_ states: [String: NotificationState]) async throws {
+        let data = try JSONEncoder().encode(states)
+        userDefaults.set(data, forKey: notificationStatesKey)
+        userDefaults.removeObject(forKey: notificationStateKey)
     }
 }

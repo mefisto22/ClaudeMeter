@@ -17,6 +17,7 @@ MODES=(
     "loading|Loading spinner visible"
     "error|Error banner displayed"
     "setupWizard|First-time setup screen"
+    "twoAccounts|Two accounts side by side in the menu bar"
 )
 
 echo "=== ClaudeMeter Demo Mode Launcher ==="

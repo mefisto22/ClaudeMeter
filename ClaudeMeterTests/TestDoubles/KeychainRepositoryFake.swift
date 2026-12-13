@@ -1,40 +1,31 @@
-//
-//  KeychainRepositoryFake.swift
-//  ClaudeMeterTests
-//
-//  Created by Edd on 2026-01-09.
-//
-
 import Foundation
 @testable import ClaudeMeter
 
 actor KeychainRepositoryFake: KeychainRepositoryProtocol {
-    var sessionKey: String?
-    var hasSessionKey: Bool = false
+    private(set) var storage: [String: String] = [:]
+    private(set) var retrieveCount: Int = 0
 
     func save(sessionKey: String, account: String) async throws {
-        self.sessionKey = sessionKey
-        hasSessionKey = true
+        storage[account] = sessionKey
     }
 
     func retrieve(account: String) async throws -> String {
-        guard let sessionKey else {
+        retrieveCount += 1
+        guard let sessionKey = storage[account] else {
             throw KeychainError.notFound
         }
         return sessionKey
     }
 
     func update(sessionKey: String, account: String) async throws {
-        self.sessionKey = sessionKey
-        hasSessionKey = true
+        storage[account] = sessionKey
     }
 
     func delete(account: String) async throws {
-        sessionKey = nil
-        hasSessionKey = false
+        storage[account] = nil
     }
 
     func exists(account: String) async -> Bool {
-        hasSessionKey
+        storage[account] != nil
     }
 }

@@ -16,6 +16,9 @@ enum AppError: LocalizedError {
     case apiResponseInvalid
     case organizationNotFound
     case cacheCorrupted
+    case accountLimitReached
+    case accountAlreadyAdded(String)
+    case accountNotFound
 
     var errorDescription: String? {
         switch self {
@@ -33,6 +36,12 @@ enum AppError: LocalizedError {
             return "No organizations found for this account."
         case .cacheCorrupted:
             return "Cached data is corrupted. Fetching fresh data..."
+        case .accountLimitReached:
+            return "You can add up to \(ClaudeAccount.maxCount) accounts."
+        case .accountAlreadyAdded(let name):
+            return "This Claude session is already added as \"\(name)\"."
+        case .accountNotFound:
+            return "This account no longer exists."
         }
     }
 
@@ -41,7 +50,8 @@ enum AppError: LocalizedError {
         switch self {
         case .networkError, .cacheCorrupted, .apiResponseInvalid:
             return true
-        case .noSessionKey, .sessionKeyInvalid, .organizationNotFound, .keychainError:
+        case .noSessionKey, .sessionKeyInvalid, .organizationNotFound, .keychainError,
+             .accountLimitReached, .accountAlreadyAdded, .accountNotFound:
             return false
         }
     }

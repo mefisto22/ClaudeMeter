@@ -1,16 +1,14 @@
-//
-//  SettingsRepositoryFake.swift
-//  ClaudeMeterTests
-//
-//  Created by Edd on 2026-01-09.
-//
-
 import Foundation
 @testable import ClaudeMeter
 
 actor SettingsRepositoryFake: SettingsRepositoryProtocol {
     var settings: AppSettings = .default
     var notificationState = NotificationState()
+    var notificationStates: [String: NotificationState] = [:]
+
+    func setNotificationState(_ state: NotificationState) {
+        notificationState = state
+    }
 
     func load() async -> AppSettings {
         settings
@@ -26,5 +24,14 @@ actor SettingsRepositoryFake: SettingsRepositoryProtocol {
 
     func saveNotificationState(_ state: NotificationState) async throws {
         notificationState = state
+    }
+
+    func loadNotificationStates() async -> [String: NotificationState] {
+        notificationStates
+    }
+
+    func saveNotificationStates(_ states: [String: NotificationState]) async throws {
+        notificationStates = states
+        notificationState = NotificationState()
     }
 }

@@ -5,14 +5,6 @@ import AppKit
 struct SettingsView: View {
     @Bindable var appModel: AppModel
 
-    @State private var sessionKey: String = ""
-    @State private var isSessionKeyShown: Bool = false
-    @State private var isValidatingSessionKey: Bool = false
-    @State private var isImportingSessionKey: Bool = false
-    @State private var sessionKeyValidationMessage: String?
-    @State private var offersFullDiskAccessSettings: Bool = false
-    @State private var hasSessionKeyValidationSucceeded: Bool = false
-
     @State private var isSendingTestNotification: Bool = false
     @State private var testNotificationMessage: String?
     @State private var hasTestNotificationSucceeded: Bool = false
@@ -59,7 +51,7 @@ struct SettingsView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                sessionKeySection
+                AccountsSettingsSection(appModel: appModel)
                 refreshIntervalSection
                 sonnetUsageSection
                 iconStyleSection
@@ -67,119 +59,6 @@ struct SettingsView: View {
             }
         }
         .padding(24)
-    }
-
-    // MARK: - Claude Session Section
-
-    private var sessionKeySection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .top) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Claude Session")
-                        .font(.subheadline)
-
-                    Text("Import from browser or paste your Claude session")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-
-                Spacer()
-
-                Label(sessionKey.isEmpty ? "Not configured" : "Saved in Keychain", systemImage: sessionKey.isEmpty ? "exclamationmark.circle" : "checkmark.circle")
-                    .font(.caption)
-                    .foregroundStyle(sessionKey.isEmpty ? Color.secondary : Color.green)
-            }
-
-            HStack {
-                if isSessionKeyShown {
-                    TextField("sk-ant-...", text: $sessionKey)
-                        .textFieldStyle(.roundedBorder)
-                        .font(.system(.body, design: .monospaced))
-                } else {
-                    SecureField("sk-ant-...", text: $sessionKey)
-                        .textFieldStyle(.roundedBorder)
-                        .font(.system(.body, design: .monospaced))
-                }
-
-                Button(action: { isSessionKeyShown.toggle() }) {
-                    Image(systemName: isSessionKeyShown ? "eye.slash" : "eye")
-                }
-                .buttonStyle(.borderless)
-                .help(isSessionKeyShown ? "Hide session key" : "Show session key")
-
-                if !sessionKey.isEmpty {
-                    Button(action: clearSessionKey) {
-                        Image(systemName: "xmark.circle.fill")
-                            .foregroundStyle(.secondary)
-                    }
-                    .buttonStyle(.borderless)
-                    .help("Clear session key")
-                }
-            }
-
-            HStack {
-                Button("Save") {
-                    Task {
-                        await validateAndSaveSessionKey()
-                    }
-                }
-                .controlSize(.small)
-                .disabled(sessionKey.isEmpty || isSessionKeyBusy)
-
-                Button("Import from Browser") {
-                    Task {
-                        await importAndSaveSessionKey()
-                    }
-                }
-                .controlSize(.small)
-                .disabled(isSessionKeyBusy)
-
-                if isSessionKeyBusy {
-                    ProgressView()
-                        .controlSize(.small)
-                }
-
-                if let message = sessionKeyValidationMessage, hasSessionKeyValidationSucceeded {
-                    Label(message, systemImage: "checkmark.circle.fill")
-                        .font(.caption)
-                        .foregroundStyle(.green)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                }
-
-                Spacer()
-            }
-
-            if let message = sessionKeyValidationMessage, !hasSessionKeyValidationSucceeded {
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(alignment: .top, spacing: 6) {
-                        Image(systemName: "xmark.circle.fill")
-                            .foregroundStyle(.red)
-                            .frame(width: 16)
-
-                        Text(message)
-                            .font(.caption)
-                            .foregroundStyle(.red)
-                            .lineLimit(3)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-
-                    if offersFullDiskAccessSettings {
-                        Button("Open Full Disk Access") {
-                            SystemSettingsOpener.openFullDiskAccess()
-                        }
-                        .controlSize(.small)
-                        .padding(.leading, 22)
-                    }
-                }
-            }
-        }
-        .padding()
-        .background(.quaternary.opacity(0.3))
-        .clipShape(RoundedRectangle(cornerRadius: 8))
     }
 
     // MARK: - Refresh Interval Section
@@ -545,13 +424,8 @@ struct SettingsView: View {
 
     // MARK: - Actions
 
-    private var isSessionKeyBusy: Bool {
-        isValidatingSessionKey || isImportingSessionKey
-    }
-
     private func loadSettings() {
         Task { @MainActor in
-            sessionKey = await appModel.loadSessionKey() ?? ""
             await updateNotificationStatus()
         }
     }
@@ -566,97 +440,6 @@ struct SettingsView: View {
             }
         } else {
             notificationError = nil
-        }
-    }
-
-    @MainActor
-    private func validateAndSaveSessionKey() async {
-        guard !sessionKey.isEmpty else {
-            sessionKeyValidationMessage = "Session key cannot be empty"
-            hasSessionKeyValidationSucceeded = false
-            return
-        }
-
-        isValidatingSessionKey = true
-        sessionKeyValidationMessage = nil
-        offersFullDiskAccessSettings = false
-        hasSessionKeyValidationSucceeded = false
-
-        do {
-            let isValid = try await appModel.validateAndSaveSessionKey(sessionKey)
-
-            if isValid {
-                sessionKeyValidationMessage = "Session key saved"
-                hasSessionKeyValidationSucceeded = true
-
-                Task { @MainActor in
-                    try? await Task.sleep(for: .seconds(2))
-                    sessionKeyValidationMessage = nil
-                    hasSessionKeyValidationSucceeded = false
-                }
-            } else {
-                sessionKeyValidationMessage = "Session key validation failed"
-                hasSessionKeyValidationSucceeded = false
-            }
-        } catch let error as SessionKeyError {
-            sessionKeyValidationMessage = error.localizedDescription
-            offersFullDiskAccessSettings = false
-            hasSessionKeyValidationSucceeded = false
-        } catch {
-            sessionKeyValidationMessage = "Validation failed: \(error.localizedDescription)"
-            offersFullDiskAccessSettings = false
-            hasSessionKeyValidationSucceeded = false
-        }
-
-        isValidatingSessionKey = false
-    }
-
-    @MainActor
-    private func importAndSaveSessionKey() async {
-        isImportingSessionKey = true
-        sessionKeyValidationMessage = nil
-        offersFullDiskAccessSettings = false
-        hasSessionKeyValidationSucceeded = false
-
-        do {
-            let imported = try await appModel.importAndSaveSessionKey()
-            sessionKey = imported.value
-            sessionKeyValidationMessage = "Imported from \(imported.sourceDescription)"
-            hasSessionKeyValidationSucceeded = true
-            offersFullDiskAccessSettings = false
-
-            Task { @MainActor in
-                try? await Task.sleep(for: .seconds(2))
-                sessionKeyValidationMessage = nil
-                offersFullDiskAccessSettings = false
-                hasSessionKeyValidationSucceeded = false
-            }
-        } catch let error as SessionKeyImportError {
-            sessionKeyValidationMessage = error.localizedDescription
-            offersFullDiskAccessSettings = error.offersFullDiskAccessSettings
-            hasSessionKeyValidationSucceeded = false
-        } catch {
-            sessionKeyValidationMessage = error.localizedDescription
-            offersFullDiskAccessSettings = false
-            hasSessionKeyValidationSucceeded = false
-        }
-
-        isImportingSessionKey = false
-    }
-
-    private func clearSessionKey() {
-        Task { @MainActor in
-            do {
-                try await appModel.clearSessionKey()
-                sessionKey = ""
-                sessionKeyValidationMessage = nil
-                offersFullDiskAccessSettings = false
-                hasSessionKeyValidationSucceeded = false
-            } catch {
-                sessionKeyValidationMessage = "Failed to clear: \(error.localizedDescription)"
-                offersFullDiskAccessSettings = false
-                hasSessionKeyValidationSucceeded = false
-            }
         }
     }
 

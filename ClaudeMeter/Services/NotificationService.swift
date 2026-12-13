@@ -13,6 +13,8 @@ import UserNotifications
 final class NotificationService: NSObject, NotificationServiceProtocol, UNUserNotificationCenterDelegate {
     private var center: UserNotificationCenterProtocol
     private let settingsRepository: SettingsRepositoryProtocol
+    /// Serializes evaluations so concurrent account refreshes don't overwrite each other's state
+    private var pendingEvaluation: Task<Void, Never>?
 
     init(
         settingsRepository: SettingsRepositoryProtocol,
@@ -37,13 +39,39 @@ final class NotificationService: NSObject, NotificationServiceProtocol, UNUserNo
     /// Evaluate usage thresholds and send notifications
     func evaluateThresholds(
         usageData: UsageData,
-        settings: AppSettings
+        settings: AppSettings,
+        account: ClaudeAccount
+    ) async {
+        let previous = pendingEvaluation
+        let task = Task { @MainActor [weak self] in
+            await previous?.value
+            await self?.performEvaluation(usageData: usageData, settings: settings, account: account)
+        }
+        pendingEvaluation = task
+        await task.value
+    }
+
+    private func performEvaluation(
+        usageData: UsageData,
+        settings: AppSettings,
+        account: ClaudeAccount
     ) async {
         let thresholds = settings.notificationThresholds
         let percentage = usageData.sessionUsage.percentage
         let resetTime = usageData.sessionUsage.resetAt
 
-        var state = await settingsRepository.loadNotificationState()
+        let stateKey = account.id.uuidString
+        var states = await settingsRepository.loadNotificationStates()
+        var state: NotificationState
+        if let existing = states[stateKey] {
+            state = existing
+        } else if states.isEmpty {
+            // Carry over the state saved by single-account versions
+            state = await settingsRepository.loadNotificationState()
+        } else {
+            state = NotificationState()
+        }
+        let accountName: String? = settings.accounts.count > 1 ? account.name : nil
         let hasPermission = await checkNotificationPermissions()
         let isNotificationEnabled = settings.hasNotificationsEnabled && hasPermission
 
@@ -65,7 +93,8 @@ final class NotificationService: NSObject, NotificationServiceProtocol, UNUserNo
             try? await sendThresholdNotification(
                 percentage: percentage,
                 threshold: .warning,
-                resetTime: resetTime
+                resetTime: resetTime,
+                accountName: accountName
             )
             state.hasWarningBeenNotified = true
         }
@@ -74,13 +103,14 @@ final class NotificationService: NSObject, NotificationServiceProtocol, UNUserNo
             try? await sendThresholdNotification(
                 percentage: percentage,
                 threshold: .critical,
-                resetTime: resetTime
+                resetTime: resetTime,
+                accountName: accountName
             )
             state.hasCriticalBeenNotified = true
         }
 
         if shouldNotifyReset {
-            try? await sendResetNotification()
+            try? await sendResetNotification(accountName: accountName)
         }
 
         if percentage < thresholds.warningThreshold {
@@ -91,20 +121,22 @@ final class NotificationService: NSObject, NotificationServiceProtocol, UNUserNo
         }
 
         state.lastPercentage = percentage
-        try? await settingsRepository.saveNotificationState(state)
+        states[stateKey] = state
+        try? await settingsRepository.saveNotificationStates(states)
     }
 
     /// Send threshold notification
     func sendThresholdNotification(
         percentage: Double,
         threshold: UsageThresholdType,
-        resetTime: Date
+        resetTime: Date,
+        accountName: String?
     ) async throws {
         // Check if notifications are enabled
         guard await shouldSendNotifications() else { return }
 
         let content = UNMutableNotificationContent()
-        content.title = threshold.title
+        content.title = threshold.title(accountName: accountName)
         content.body = threshold.body(percentage: percentage, resetTime: resetTime)
         content.sound = threshold == .critical ? .defaultCritical : .default
         content.categoryIdentifier = "usage.threshold"
@@ -120,11 +152,11 @@ final class NotificationService: NSObject, NotificationServiceProtocol, UNUserNo
     }
 
     /// Send session reset notification
-    func sendResetNotification() async throws {
+    func sendResetNotification(accountName: String?) async throws {
         guard await shouldSendNotifications() else { return }
 
         let content = UNMutableNotificationContent()
-        content.title = UsageThresholdType.reset.title
+        content.title = UsageThresholdType.reset.title(accountName: accountName)
         content.body = UsageThresholdType.reset.body(percentage: 0, resetTime: Date())
         content.sound = .default
         content.categoryIdentifier = "usage.reset"
