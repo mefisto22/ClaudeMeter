@@ -215,6 +215,7 @@ Build/teszt parancs (tesztekhez elég az ad-hoc aláírás):
 ## 9. Napló
 
 - 2026-12-13: fork létrehozva (`mefisto22/ClaudeMeter`), klónozva ebbe a mappába, `upstream` remote beállítva. Kód átnézve, elemzés és architektúra-javaslat megírva.
+- 2026-12-13: **döntés: saját alkalmazás a saját repóban, az eredeti repóba (eddmann/ClaudeMeter) semmi nem megy** – se PR, se push. Az `upstream` push URL-je letiltva, a `gh` alapértelmezett repója `mefisto22/ClaudeMeter` (így a `gh pr create` sem a szülő repót célozza). Az `upstream` csak fetch-re maradt (frissítések átvételéhez, ha kell).
 - 2026-12-13: commit `6cbed0f` a `feature/multi-account` branchen, pusholva a forkba (origin = mefisto22/ClaudeMeter). A handoff.md-ből a személyes azonosítók (fióknevek, org ID, tanúsítvány-hash) kikerültek a push előtt. Nyitott: README frissítése (több fiók, JSON export), PR a fork `main`-jébe.
 - 2026-12-13 20:45: második fiók felvéve (a FDA-bejegyzést újra kellett venni). Importnál ~2 Keychain-kérés jött: a böngészők „Safe Storage” kulcsai (Chrome, Brave) – várható, „Mindig engedélyez” után nem jön újra. A felhasználó a menüsor-választót a lenyíló ablakban kereste → oda is bekerült. Újratelepítve, 83 zöld teszt.
 - 2026-12-13 20:34: a második fiók importja nem ment („nincs munkamenet”, Safari és Chrome is) → ok: hiányzó Full Disk Access a ClaudeMeternek, a hiba el volt nyelve. Javítva (érthető hibaüzenet + FDA gomb), 83 zöld teszt, újratelepítve; a kulcsolvasás jelszókérés nélkül ment.
